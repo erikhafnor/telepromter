@@ -1,0 +1,14 @@
+# Course materials — kept local, not published
+*.pptx
+notes_*.txt
+
+# Claude harness data
+.claude/
+
+# macOS metadata
+.DS_Store
+
+# Editor backups
+*~
+*.bak
+*.swp

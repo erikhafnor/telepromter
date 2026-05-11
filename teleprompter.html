@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Teleprompter</title>
+<style>
+  :root {
+    --font-size: 64px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #000;
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    overflow: hidden;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- Editor view ---------- */
+  #editor {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column;
+    padding: 40px;
+    gap: 20px;
+  }
+  #editor h1 {
+    margin: 0; font-weight: 300; letter-spacing: 0.02em;
+    font-size: 28px; color: #ddd;
+  }
+  #editor p { margin: 0; color: #888; font-size: 14px; line-height: 1.6; }
+  #script-input {
+    flex: 1;
+    background: #111;
+    color: #fff;
+    border: 1px solid #333;
+    border-radius: 8px;
+    padding: 24px;
+    font-size: 18px;
+    font-family: inherit;
+    line-height: 1.5;
+    resize: none;
+    outline: none;
+  }
+  #script-input:focus { border-color: #555; }
+  .editor-controls {
+    display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  }
+  .btn {
+    background: #fff; color: #000;
+    border: none; border-radius: 6px;
+    padding: 12px 24px;
+    font-size: 16px; font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 0.15s;
+  }
+  .btn:hover { background: #ddd; }
+  .btn.secondary {
+    background: transparent; color: #fff; border: 1px solid #444;
+  }
+  .btn.secondary:hover { background: #1a1a1a; }
+  .btn.small { padding: 8px 14px; font-size: 14px; }
+
+  /* ---------- Prompter view ---------- */
+  #prompter { position: fixed; inset: 0; display: none; }
+  #prompter.active { display: block; }
+
+  #viewport {
+    position: absolute; inset: 0;
+    overflow: hidden;
+    cursor: none;
+  }
+  #viewport.show-cursor { cursor: default; }
+
+  #script {
+    padding: 50vh 8vw;
+    font-size: var(--font-size);
+    line-height: 1.5;
+    text-align: center;
+    transition: transform 0.4s cubic-bezier(0.22, 0.61, 0.36, 1);
+    will-change: transform;
+  }
+  .line {
+    opacity: 0.4;
+    transition: opacity 0.35s ease;
+    margin-bottom: 0.25em;
+  }
+  .line.current { opacity: 1; }
+  .word { transition: text-shadow 0.2s, color 0.2s; }
+  .line.current .word.current {
+    text-shadow: 0 0 14px rgba(255,255,255,0.45);
+  }
+  .line.current .word.past { color: #aaa; }
+
+  /* ---------- Overlay controls ---------- */
+  #overlay {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    padding: 20px 30px;
+    background: linear-gradient(to top, rgba(0,0,0,0.85), rgba(0,0,0,0));
+    display: flex; align-items: center; gap: 14px;
+    opacity: 1;
+    transition: opacity 0.4s ease;
+    z-index: 10;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  .spacer { flex: 1; }
+  #status { font-size: 13px; color: #aaa; display: flex; align-items: center; gap: 8px; }
+
+  .mic-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #555;
+    transition: background 0.2s, box-shadow 0.2s;
+  }
+  .mic-dot.live {
+    background: #ff3b30;
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  .mic-dot.paused {
+    background: #ffcc00;
+    animation: none;
+  }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255,59,48,0.7); }
+    50%      { box-shadow: 0 0 0 10px rgba(255,59,48,0); }
+  }
+
+  #hint {
+    position: absolute;
+    top: 20px; right: 20px;
+    font-size: 12px;
+    color: #555;
+    opacity: 1;
+    transition: opacity 0.4s ease;
+    z-index: 10;
+  }
+  #hint.hidden { opacity: 0; }
+
+  /* ---------- Errors ---------- */
+  #error-banner {
+    position: fixed; top: 0; left: 0; right: 0;
+    background: #b00020; color: #fff;
+    padding: 12px 20px;
+    font-size: 14px;
+    text-align: center;
+    z-index: 100;
+    display: none;
+  }
+  #error-banner.show { display: block; }
+</style>
+</head>
+<body>
+
+<div id="error-banner"></div>
+
+<!-- ===================== EDITOR ===================== -->
+<div id="editor">
+  <h1>Teleprompter</h1>
+  <p>
+    Paste your script below. Press <strong>Start</strong>, then speak — the script
+    will scroll as you talk. Best in Chrome or Edge (Safari has no Web Speech API).
+  </p>
+  <textarea id="script-input" placeholder="Paste your script here..." spellcheck="false"></textarea>
+  <div class="editor-controls">
+    <button class="btn" id="start-btn">Start</button>
+    <button class="btn secondary" id="clear-btn">Clear</button>
+    <span class="spacer"></span>
+    <span style="color:#666; font-size:13px;">
+      Shortcuts in prompter: <strong>Space</strong> pause · <strong>+ / −</strong> font · <strong>R</strong> restart · <strong>Esc</strong> exit
+    </span>
+  </div>
+</div>
+
+<!-- ===================== PROMPTER ===================== -->
+<div id="prompter">
+  <div id="viewport">
+    <div id="script"></div>
+  </div>
+  <div id="hint">Move mouse for controls</div>
+  <div id="overlay">
+    <button class="btn small secondary" id="pause-btn">Pause</button>
+    <button class="btn small secondary" id="restart-btn">Restart</button>
+    <button class="btn small secondary" id="font-down">A−</button>
+    <button class="btn small secondary" id="font-up">A+</button>
+    <button class="btn small secondary" id="exit-btn">Exit</button>
+    <span class="spacer"></span>
+    <span id="status">
+      <span class="mic-dot" id="mic-dot"></span>
+      <span id="status-text">idle</span>
+    </span>
+  </div>
+</div>
+
+<script>
+/* =======================================================================
+ * Audio-reactive teleprompter — single file, no dependencies.
+ *
+ * MATCHER ALGORITHM TEST (uncomment to run in DevTools console):
+ *
+ *   const s = tokenize("The quick brown fox jumps over the lazy dog today");
+ *   //     idx 0     1     2      3    4     5    6   7    8   9
+ *   findMatch(tokenize("the quick brown"), s, 0);    // → 2 (advances to "brown")
+ *   findMatch(tokenize("brown fox jumps"), s, 2);    // → 4 (advances to "jumps")
+ *   findMatch(tokenize("over the lazy dog"), s, 2);  // → 8 (jumps past skipped words)
+ *   findMatch(tokenize("completely unrelated chatter"), s, 2); // → 2 (no advance)
+ *   findMatch(tokenize("the the the"), s, 0);        // → small advance at best; single
+ *                                                    //   stopword shouldn't run away
+ * ======================================================================= */
+
+const $ = (id) => document.getElementById(id);
+
+// ----- Elements -----
+const editorEl    = $('editor');
+const prompterEl  = $('prompter');
+const scriptInput = $('script-input');
+const scriptEl    = $('script');
+const viewportEl  = $('viewport');
+const overlayEl   = $('overlay');
+const hintEl      = $('hint');
+const micDot      = $('mic-dot');
+const statusText  = $('status-text');
+const startBtn    = $('start-btn');
+const clearBtn    = $('clear-btn');
+const pauseBtn    = $('pause-btn');
+const restartBtn  = $('restart-btn');
+const fontUp      = $('font-up');
+const fontDown    = $('font-down');
+const exitBtn     = $('exit-btn');
+const errBanner   = $('error-banner');
+
+// ----- State -----
+let scriptWords   = [];   // normalized words (full, including stopwords)
+let scriptContent = [];   // [{word, origIdx}] — content-only words used for matching
+let displayWords  = [];   // raw words for rendering
+let wordSpans     = [];   // DOM spans
+let lineDivs      = [];   // DOM .line divs
+let wordToLine    = [];   // wordIdx → line idx
+let currentIndex  = 0;
+let fontSize      = 64;
+let recognition   = null;
+let isListening   = false;
+let isPaused      = false;
+let exiting       = false;
+
+// ----- Persistence -----
+const STORE_KEY = 'teleprompter:script:v1';
+const FONT_KEY  = 'teleprompter:font:v1';
+scriptInput.value = localStorage.getItem(STORE_KEY) || '';
+fontSize = parseInt(localStorage.getItem(FONT_KEY) || '64', 10);
+document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+
+scriptInput.addEventListener('input', () => {
+  localStorage.setItem(STORE_KEY, scriptInput.value);
+});
+
+// ----- Tokenize / content words -----
+function tokenize(text) {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}'\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+// Common words that are too frequent to be useful matching anchors.
+// We never advance on stopword evidence alone — only on content-word n-grams.
+const STOPWORDS = new Set([
+  'a','an','the','is','are','was','were','be','been','being','am','s',
+  'of','to','for','from','in','on','at','by','with','as','about','into',
+  'over','under','through','between','during','before','after','above','below',
+  'and','or','but','if','that','this','these','those','it','its','itself',
+  'i','you','he','she','we','they','my','your','our','their','his','her',
+  'do','does','did','done','have','has','had','having','will','would','can',
+  'could','should','may','might','must','shall',
+  'so','not','no','yes','also','too','very','just','only','than','then','there',
+  'what','which','who','whom','whose','why','where','when','how','here',
+  're','ve','ll','d','m','o','t'
+]);
+
+function isContentWord(w) {
+  return w.length >= 2 && !STOPWORDS.has(w);
+}
+
+function buildContentIndex() {
+  scriptContent = [];
+  scriptWords.forEach((w, i) => {
+    if (isContentWord(w)) scriptContent.push({ word: w, origIdx: i });
+  });
+}
+
+/**
+ * Content-word n-gram matcher — conservative version.
+ *
+ * Filters stopwords, requires exact bigram (or longer) of CONTENT words,
+ * and limits how far each match can land from the current position based
+ * on n-gram length. Stronger matches (n=4, n=5) may land further ahead;
+ * weak matches (n=2) must be near the current position. This prevents
+ * jumping to a future paragraph that happens to share a single content
+ * word with what was just spoken.
+ *
+ * Returns an origIdx into scriptWords (compatible with the renderer).
+ */
+function findMatch(speechTokens, currentOrigIdx) {
+  const allContent = speechTokens.filter(isContentWord);
+  const speech = allContent.slice(-8);
+  if (speech.length < 2 || scriptContent.length === 0) return currentOrigIdx;
+
+  // Locate window in scriptContent: smallest ci s.t. origIdx >= currentOrigIdx
+  let startCI = 0;
+  while (startCI < scriptContent.length && scriptContent[startCI].origIdx < currentOrigIdx) {
+    startCI++;
+  }
+
+  // Max offset (in content-word terms) that a match of length n may land
+  // ahead of the current position. Tighter for short matches.
+  const maxOffset = (n) => (n >= 5 ? 12 : n >= 4 ? 9 : n >= 3 ? 6 : 3);
+
+  const maxN = Math.min(5, speech.length);
+  for (let n = maxN; n >= 2; n--) {
+    const tail = speech.slice(-n);
+    const limit = Math.min(scriptContent.length - n, startCI + maxOffset(n));
+    for (let p = startCI; p <= limit; p++) {
+      let matched = true;
+      for (let i = 0; i < n; i++) {
+        if (scriptContent[p + i].word !== tail[i]) { matched = false; break; }
+      }
+      if (matched) return scriptContent[p + n - 1].origIdx;
+    }
+  }
+
+  return currentOrigIdx;
+}
+
+// ----- Render -----
+function renderScript(raw) {
+  scriptEl.innerHTML = '';
+  scriptWords  = [];
+  displayWords = [];
+  wordSpans    = [];
+  lineDivs     = [];
+  wordToLine   = [];
+
+  const lines = raw.split(/\r?\n/);
+  let wIdx = 0;
+
+  lines.forEach((line, lIdx) => {
+    const lineDiv = document.createElement('div');
+    lineDiv.className = 'line';
+
+    // Tokenize the line for rendering (keep raw words, but produce a normalized
+    // counterpart for matching). We split on whitespace, but each raw "word"
+    // may contain punctuation that we strip for matching.
+    const rawTokens = line.split(/\s+/).filter(Boolean);
+
+    if (rawTokens.length === 0) {
+      // Empty line — keep some height
+      lineDiv.innerHTML = '&nbsp;';
+      scriptEl.appendChild(lineDiv);
+      lineDivs.push(lineDiv);
+      return;
+    }
+
+    rawTokens.forEach((raw, i) => {
+      const normalized = raw.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+      if (!normalized) {
+        // pure punctuation — skip indexing but still render
+        const span = document.createElement('span');
+        span.textContent = raw + (i < rawTokens.length - 1 ? ' ' : '');
+        lineDiv.appendChild(span);
+        return;
+      }
+      const span = document.createElement('span');
+      span.className = 'word';
+      span.textContent = raw;
+      span.dataset.i = String(wIdx);
+      lineDiv.appendChild(span);
+      if (i < rawTokens.length - 1) lineDiv.appendChild(document.createTextNode(' '));
+
+      scriptWords.push(normalized);
+      displayWords.push(raw);
+      wordSpans.push(span);
+      wordToLine.push(lineDivs.length);
+      wIdx++;
+    });
+
+    scriptEl.appendChild(lineDiv);
+    lineDivs.push(lineDiv);
+  });
+
+  buildContentIndex();
+  currentIndex = 0;
+  updateHighlight();
+  // Defer scroll until layout
+  requestAnimationFrame(() => scrollToCurrent(true));
+}
+
+function updateHighlight() {
+  // Clear old classes
+  lineDivs.forEach((d) => d.classList.remove('current'));
+  wordSpans.forEach((s) => { s.classList.remove('current'); s.classList.remove('past'); });
+
+  if (wordSpans.length === 0) return;
+
+  const idx = Math.min(currentIndex, wordSpans.length - 1);
+  const currentLine = wordToLine[idx];
+  if (currentLine !== undefined && lineDivs[currentLine]) {
+    lineDivs[currentLine].classList.add('current');
+  }
+
+  // Mark past words within current line for subtle de-emphasis
+  for (let i = 0; i < wordSpans.length; i++) {
+    if (wordToLine[i] !== currentLine) continue;
+    if (i < idx) wordSpans[i].classList.add('past');
+  }
+  if (wordSpans[idx]) wordSpans[idx].classList.add('current');
+}
+
+function scrollToCurrent(instant = false) {
+  if (wordSpans.length === 0) return;
+  const idx = Math.min(currentIndex, wordSpans.length - 1);
+  const span = wordSpans[idx];
+  if (!span) return;
+  const containerH = viewportEl.clientHeight;
+  const offset = span.offsetTop + span.offsetHeight / 2 - containerH / 2;
+
+  if (instant) {
+    const prev = scriptEl.style.transition;
+    scriptEl.style.transition = 'none';
+    scriptEl.style.transform = `translateY(${-offset}px)`;
+    // force reflow then restore
+    void scriptEl.offsetHeight;
+    scriptEl.style.transition = prev;
+  } else {
+    scriptEl.style.transform = `translateY(${-offset}px)`;
+  }
+}
+
+// ----- Speech recognition -----
+function setupRecognition() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    showError('Web Speech API not available. Please use Chrome or Edge.');
+    return null;
+  }
+  const r = new SR();
+  r.continuous = true;
+  r.interimResults = true;
+  r.lang = 'en-US';
+
+  r.onstart = () => {
+    isListening = true;
+    micDot.classList.add('live');
+    micDot.classList.remove('paused');
+    statusText.textContent = 'listening';
+  };
+
+  r.onend = () => {
+    isListening = false;
+    micDot.classList.remove('live');
+    if (!exiting && !isPaused) {
+      // Auto-restart — Chrome stops recognition every ~60s
+      try { r.start(); } catch (e) { /* already started */ }
+    } else {
+      statusText.textContent = isPaused ? 'paused' : 'idle';
+    }
+  };
+
+  r.onerror = (e) => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      showError('Microphone permission denied. Grant access in System Settings → Privacy & Security → Microphone → Google Chrome.');
+    } else {
+      console.warn('Speech error:', e.error);
+    }
+  };
+
+  r.onresult = (event) => {
+    if (isPaused) return;
+    let transcript = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript + ' ';
+    }
+    const tokens = tokenize(transcript);
+    if (tokens.length === 0) return;
+    const newIdx = findMatch(tokens, currentIndex);
+    if (newIdx > currentIndex) {
+      currentIndex = newIdx;
+      updateHighlight();
+      scrollToCurrent();
+    }
+  };
+
+  return r;
+}
+
+function startListening() {
+  if (!recognition) recognition = setupRecognition();
+  if (!recognition) return;
+  exiting = false;
+  isPaused = false;
+  try { recognition.start(); } catch (e) { /* already started */ }
+}
+
+function stopListening() {
+  exiting = true;
+  if (recognition) {
+    try { recognition.stop(); } catch (e) {}
+  }
+  micDot.classList.remove('live');
+  micDot.classList.remove('paused');
+  statusText.textContent = 'idle';
+}
+
+function togglePause() {
+  isPaused = !isPaused;
+  if (isPaused) {
+    micDot.classList.remove('live');
+    micDot.classList.add('paused');
+    statusText.textContent = 'paused';
+    pauseBtn.textContent = 'Resume';
+  } else {
+    micDot.classList.add('live');
+    micDot.classList.remove('paused');
+    statusText.textContent = 'listening';
+    pauseBtn.textContent = 'Pause';
+    if (recognition && !isListening) {
+      try { recognition.start(); } catch (e) {}
+    }
+  }
+}
+
+// ----- View transitions -----
+function enterPrompter() {
+  const text = scriptInput.value.trim();
+  if (!text) {
+    scriptInput.focus();
+    return;
+  }
+  localStorage.setItem(STORE_KEY, scriptInput.value);
+  renderScript(scriptInput.value);
+  editorEl.style.display = 'none';
+  prompterEl.classList.add('active');
+  startListening();
+  resetOverlayTimer();
+}
+
+function exitPrompter() {
+  stopListening();
+  prompterEl.classList.remove('active');
+  editorEl.style.display = '';
+  pauseBtn.textContent = 'Pause';
+  isPaused = false;
+}
+
+function restart() {
+  currentIndex = 0;
+  updateHighlight();
+  scrollToCurrent(true);
+}
+
+function bumpFont(delta) {
+  fontSize = Math.max(20, Math.min(160, fontSize + delta));
+  document.documentElement.style.setProperty('--font-size', fontSize + 'px');
+  localStorage.setItem(FONT_KEY, String(fontSize));
+  // Re-center after layout shift
+  requestAnimationFrame(() => scrollToCurrent(true));
+}
+
+// ----- Auto-hide overlay -----
+let overlayTimer = null;
+function resetOverlayTimer() {
+  overlayEl.classList.remove('hidden');
+  hintEl.classList.remove('hidden');
+  viewportEl.classList.add('show-cursor');
+  clearTimeout(overlayTimer);
+  overlayTimer = setTimeout(() => {
+    overlayEl.classList.add('hidden');
+    hintEl.classList.add('hidden');
+    viewportEl.classList.remove('show-cursor');
+  }, 3000);
+}
+
+// ----- Errors -----
+function showError(msg) {
+  errBanner.textContent = msg;
+  errBanner.classList.add('show');
+  setTimeout(() => errBanner.classList.remove('show'), 8000);
+}
+
+// ----- Event bindings -----
+startBtn.addEventListener('click', enterPrompter);
+clearBtn.addEventListener('click', () => {
+  if (confirm('Clear the script?')) {
+    scriptInput.value = '';
+    localStorage.removeItem(STORE_KEY);
+    scriptInput.focus();
+  }
+});
+pauseBtn.addEventListener('click', togglePause);
+restartBtn.addEventListener('click', restart);
+fontUp.addEventListener('click', () => bumpFont(4));
+fontDown.addEventListener('click', () => bumpFont(-4));
+exitBtn.addEventListener('click', exitPrompter);
+
+document.addEventListener('mousemove', () => {
+  if (prompterEl.classList.contains('active')) resetOverlayTimer();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!prompterEl.classList.contains('active')) return;
+  switch (e.key) {
+    case ' ':
+      e.preventDefault();
+      togglePause();
+      break;
+    case 'Escape':
+      exitPrompter();
+      break;
+    case 'r':
+    case 'R':
+      restart();
+      break;
+    case '+':
+    case '=':
+      bumpFont(4);
+      break;
+    case '-':
+    case '_':
+      bumpFont(-4);
+      break;
+  }
+});
+
+window.addEventListener('resize', () => {
+  if (prompterEl.classList.contains('active')) {
+    requestAnimationFrame(() => scrollToCurrent(true));
+  }
+});
+
+// Expose matcher internals for console testing
+window._teleprompter = {
+  tokenize, findMatch, isContentWord,
+  get scriptWords()   { return scriptWords; },
+  get scriptContent() { return scriptContent; },
+  get currentIndex()  { return currentIndex; },
+};
+</script>
+</body>
+</html>
